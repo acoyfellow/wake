@@ -1,0 +1,31 @@
+{
+  "name": "wake",
+  "version": "0.0.1",
+  "description": "Sessionless work continuity for AI coding agents.",
+  "type": "module",
+  "bin": {
+    "wake": "bin/wake.js",
+    "wake-mcp": "src/mcp.js"
+  },
+  "scripts": {
+    "test": "node --test",
+    "prepublishOnly": "npm test"
+  },
+  "files": [
+    "bin",
+    "src",
+    "README.md",
+    "LICENSE"
+  ],
+  "keywords": [
+    "agent",
+    "handoff",
+    "continuity",
+    "mcp"
+  ],
+  "author": "Jordan Coeyman",
+  "license": "MIT",
+  "engines": {
+    "node": ">=18"
+  }
+}

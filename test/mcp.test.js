@@ -35,6 +35,7 @@ test("MCP resume/note/handoff/status/list match CLI storage", () => {
       { jsonrpc: "2.0", id: 5, method: "tools/call", params: { name: "wake_handoff", arguments: { summary: "done", next: "ship" } } },
       { jsonrpc: "2.0", id: 6, method: "tools/call", params: { name: "wake_resume", arguments: {} } },
       { jsonrpc: "2.0", id: 7, method: "tools/call", params: { name: "wake_list", arguments: {} } },
+      { jsonrpc: "2.0", id: 8, method: "tools/call", params: { name: "wake_instructions", arguments: {} } },
     ], env);
 
     assert.equal(out[0].result.serverInfo.name, "wake");
@@ -44,6 +45,7 @@ test("MCP resume/note/handoff/status/list match CLI storage", () => {
     assert.match(out[5].result.content[0].text, /# Wake handoff/);
     assert.match(out[5].result.content[0].text, /mcp works/);
     assert.match(out[6].result.content[0].text, /wake_/);
+    assert.match(out[7].result.content[0].text, /Wake agent ritual/);
   } finally {
     rmSync(home, { recursive: true, force: true });
   }

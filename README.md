@@ -63,7 +63,10 @@ wake note     --kind <decision|attempt|command|failure|file|artifact|path|next|n
 wake status   [--id <run>] [--json]
 wake handoff  [--id <run>] [--summary "..."] [--next "..."] [--print]
 wake resume   [--id <run>]
-wake list     [--json]
+wake files    [--id <run>] --from-git
+wake list     [--json] [--verbose]
+wake path     [--id <run>] [--dir]
+wake instructions
 wake abandon  [--id <run>] [--reason "..."]
 wake-mcp
 ```
@@ -119,6 +122,16 @@ Tools:
 - `wake_status`: return structured state.
 - `wake_list`: list run ids.
 
+## Wake vs Deja
+
+Wake is a work handoff: pick up here.
+
+Deja is durable memory: remember this later.
+
+If the note dies with the task, put it in Wake. If it should help future unrelated tasks, put it in Deja.
+
+Read the short guide: [`docs/wake-vs-deja.md`](docs/wake-vs-deja.md).
+
 ## What Wake is not
 
 - Not a process spawner. For execution isolation, use Terrarium.
@@ -130,6 +143,25 @@ Tools:
 - No diffs or patch storage. Git owns the actual changes.
 
 Wake records what a future agent needs, not everything that happened.
+
+## Agent ritual
+
+Run `wake instructions` for a copy-pasteable agent ritual. In short: resume first, verify reality with git/tests, record durable decisions/failures/files/next steps as you work, and end with `wake handoff`.
+
+Wake is only as good as what you record. It is a handoff journal, not automatic memory.
+
+Useful dogfood commands:
+
+- `wake instructions` prints the recommended agent ritual.
+- `wake files --from-git` records changed files from `git status --porcelain`.
+- `wake list --verbose` shows run status, objective, and next step.
+- `wake path` prints the resolved `HANDOFF.md` path; `wake path --dir` prints the run directory.
+
+Mutation safety: `wake note` and `wake files --from-git` target only an active run by default. Pass `--id <run>` to intentionally modify a handed-off or abandoned run.
+
+## Safety note
+
+Wake records exactly what you ask it to record. Do not put secrets, tokens, private keys, or sensitive command output into notes or `--output-tail`.
 
 ## Tests
 

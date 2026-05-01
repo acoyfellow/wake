@@ -97,30 +97,32 @@ function newRunId(objective) {
   return `wake_${stamp}_${slugify(objective)}_${rand}`;
 }
 
+function gitOutput(cwd, cmd) {
+  return execSync(cmd, { cwd, stdio: ["ignore", "pipe", "ignore"] }).toString().trim();
+}
+
 function safeGitInfo(cwd) {
-  const info = { root: null, head: null, dirtyAtStart: null };
+  const info = { root: null, branch: null, head: null, dirtyAtStart: null, dirtyNow: null };
   try {
-    info.root = execSync("git rev-parse --show-toplevel", {
-      cwd,
-      stdio: ["ignore", "pipe", "ignore"],
-    })
-      .toString()
-      .trim();
-    info.head = execSync("git rev-parse --short HEAD", {
-      cwd,
-      stdio: ["ignore", "pipe", "ignore"],
-    })
-      .toString()
-      .trim();
-    const status = execSync("git status --porcelain", {
-      cwd,
-      stdio: ["ignore", "pipe", "ignore"],
-    }).toString();
-    info.dirtyAtStart = status.trim().length > 0;
+    info.root = gitOutput(cwd, "git rev-parse --show-toplevel");
+    info.branch = gitOutput(cwd, "git branch --show-current") || null;
+    info.head = gitOutput(cwd, "git rev-parse --short HEAD");
+    const status = gitOutput(cwd, "git status --porcelain");
+    info.dirtyAtStart = status.length > 0;
+    info.dirtyNow = info.dirtyAtStart;
   } catch {
     // not a git repo / no git installed: that's fine
   }
   return info;
+}
+
+function safeGitStatus(cwd) {
+  try {
+    const status = gitOutput(cwd, "git status --porcelain");
+    return { dirtyNow: status.length > 0 };
+  } catch {
+    return {};
+  }
 }
 
 // ---------- journal I/O ----------
@@ -132,7 +134,8 @@ function appendEvent(id, evt) {
   fs.appendFileSync(path.join(dir, "journal.ndjson"), line);
 }
 
-// Read NDJSON tolerantly: skip blank lines and a trailing partial/malformed line.
+// Read NDJSON tolerantly: skip blank lines and malformed records.
+// Wake should preserve whatever continuity remains instead of wedging resume.
 export function readJournal(id) {
   const file = path.join(runDir(id), "journal.ndjson");
   if (!fs.existsSync(file)) return [];
@@ -145,11 +148,8 @@ export function readJournal(id) {
     try {
       out.push(JSON.parse(line));
     } catch {
-      // tolerate exactly the trailing line being partial; surface anything else
-      if (i !== lines.length - 1 && i !== lines.length - 2) {
-        // mid-file corruption: skip but don't throw — the user wants
-        // continuity, not a wedged tool.
-      }
+      // Skip malformed records. A partial write or hand-edited journal should not
+      // prevent the next agent from seeing the rest of the handoff context.
     }
   }
   return out;
@@ -170,13 +170,20 @@ function readRunJson(id) {
 
 // ---------- run resolution ----------
 
-export function resolveRunId(explicit) {
+export function resolveRunId(explicit, { requireActive = false } = {}) {
   if (explicit) return explicit;
   if (process.env.WAKE_RUN_ID) return process.env.WAKE_RUN_ID;
   const a = readPointer(activePath());
-  if (a) return a;
+  if (a) {
+    if (fs.existsSync(runDir(a))) return a;
+    clearPointer(activePath());
+  }
+  if (requireActive) return null;
   const l = readPointer(lastPath());
-  if (l) return l;
+  if (l) {
+    if (fs.existsSync(runDir(l))) return l;
+    clearPointer(lastPath());
+  }
   // most recent dir
   if (!fs.existsSync(runsDir())) return null;
   const dirs = fs
@@ -266,8 +273,8 @@ const KINDS = new Set([
 ]);
 
 export function cmdNote({ id, kind, text, path: filePath, cmd, exit, ok, outputTail }) {
-  const target = resolveRunId(id);
-  if (!target) throw new Error("wake note: no run found (start one with `wake start`).");
+  const target = resolveRunId(id, { requireActive: !id });
+  if (!target) throw new Error("wake note: no active run found. Use `wake start` or pass --id to modify a closed run.");
   if (!fs.existsSync(runDir(target)))
     throw new Error(`wake note: run ${target} does not exist.`);
   if (!kind) throw new Error("wake note: --kind is required");
@@ -310,7 +317,11 @@ export function renderHandoff(id) {
   lines.push(`**Started:** ${r.startedAt}`);
   if (r.finishedAt) lines.push(`**Finished:** ${r.finishedAt}`);
   lines.push(`**cwd:** ${r.cwd}`);
-  if (r.git && r.git.head) lines.push(`**git:** ${r.git.head}${r.git.dirtyAtStart ? " (dirty at start)" : ""}`);
+  if (r.git && r.git.head) {
+    const branch = r.git.branch ? `${r.git.branch}@` : "";
+    const dirty = r.git.dirtyNow ? " (dirty)" : r.git.dirtyAtStart ? " (dirty at start)" : "";
+    lines.push(`**git:** ${branch}${r.git.head}${dirty}`);
+  }
   lines.push("");
   if (r.handoff && r.handoff.summary) {
     lines.push("## Summary");
@@ -355,6 +366,28 @@ export function renderHandoff(id) {
   return lines.join("\n");
 }
 
+export function cmdFilesFromGit({ id, cwd = process.cwd() } = {}) {
+  const target = resolveRunId(id, { requireActive: !id });
+  if (!target) throw new Error("wake files: no active run found. Use `wake start` or pass --id to modify a closed run.");
+  let root, status;
+  try {
+    root = gitOutput(cwd, "git rev-parse --show-toplevel");
+    status = gitOutput(root, "git status --porcelain");
+  } catch {
+    throw new Error("wake files --from-git: not inside a git repository");
+  }
+  const files = [];
+  for (const line of status.split("\n")) {
+    if (!line.trim()) continue;
+    const raw = line.slice(2).trim();
+    const file = raw.includes(" -> ") ? raw.split(" -> ").pop() : raw;
+    if (file) files.push(file);
+  }
+  const unique = [...new Set(files)];
+  for (const file of unique) appendEvent(target, { kind: "file", path: file, note: "from git status" });
+  return { id: target, files: unique };
+}
+
 export function cmdStatus({ id, json = false } = {}) {
   const target = resolveRunId(id);
   if (!target) return { ok: false, message: "no runs found" };
@@ -385,6 +418,7 @@ export function cmdHandoff({ id, summary, next }) {
 
   // resolve next: explicit > most recent kind:next note
   const s = summarize(target);
+  if (run.cwd && run.git) Object.assign(run.git, safeGitStatus(run.cwd));
   const finalNext = next || s.nextStep || null;
 
   if (finalNext && finalNext !== s.nextStep) appendEvent(target, { kind: "next", text: finalNext });
@@ -458,6 +492,28 @@ function parseArgs(argv) {
   return args;
 }
 
+const INSTRUCTIONS = `Wake agent ritual
+
+At session start:
+1. Run \`wake resume\` (or call \`wake_resume\`).
+2. Check reality with \`git status\` and relevant tests before trusting old context.
+
+During work, record durable context only:
+- decisions:  \`wake note --kind decision --text "..."\`
+- failures:   \`wake note --kind failure --text "..."\`
+- attempts:   \`wake note --kind attempt --text "..." [--ok true|false]\`
+- commands:   \`wake note --kind command --cmd "..." --exit N\`
+- files:      \`wake files --from-git\` or \`wake note --kind file --file path\`
+- next step:  \`wake note --kind next --text "..."\`
+
+Before stopping:
+1. Record changed files with \`wake files --from-git\`.
+2. Record the next step.
+3. Run \`wake handoff --summary "..." --print\`.
+
+Wake is a handoff journal, not automatic memory. It is only as good as what you record. Do not record secrets.
+`;
+
 const HELP = `wake ${VERSION} — durable agent-run continuity
 
 Usage:
@@ -470,7 +526,10 @@ Usage:
   wake status   [--id <run>] [--json]
   wake handoff  [--id <run>] [--summary "..."] [--next "..."] [--print]
   wake resume   [--id <run>]
-  wake list     [--json]
+  wake files    [--id <run>] --from-git
+  wake list     [--json] [--verbose]
+  wake path     [--id <run>] [--dir]
+  wake instructions
   wake abandon  [--id <run>] [--reason "..."]
 
 Env:
@@ -512,7 +571,7 @@ export async function main(argv = process.argv.slice(2)) {
         path: a.file,
         cmd: a.cmd,
         exit: a.exit,
-        ok: a.ok === true || a.ok === "true",
+        ok: a.ok === undefined ? undefined : a.ok === true || a.ok === "true",
         outputTail: a["output-tail"],
       });
       process.stdout.write(`${r.id} ${r.event.kind}\n`);
@@ -550,12 +609,38 @@ export async function main(argv = process.argv.slice(2)) {
       process.stdout.write(r.text);
       return 0;
     }
+    if (sub === "files") {
+      if (!(a["from-git"] === true || a["from-git"] === "true")) throw new Error("wake files: only --from-git is supported");
+      const r = cmdFilesFromGit({ id: a.id });
+      process.stdout.write(`${r.id} recorded ${r.files.length} file${r.files.length === 1 ? "" : "s"}\n`);
+      return 0;
+    }
+    if (sub === "path") {
+      const target = resolveRunId(a.id);
+      if (!target) {
+        process.stderr.write("no runs found\n");
+        return 1;
+      }
+      const outPath = a.dir === true || a.dir === "true" ? runDir(target) : path.join(runDir(target), "HANDOFF.md");
+      process.stdout.write(outPath + "\n");
+      return 0;
+    }
+    if (sub === "instructions") {
+      process.stdout.write(INSTRUCTIONS);
+      return 0;
+    }
     if (sub === "list") {
       const dirs = fs.existsSync(runsDir())
         ? fs.readdirSync(runsDir(), { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name).sort()
         : [];
       if (a.json === true || a.json === "true") process.stdout.write(JSON.stringify({ runs: dirs }, null, 2) + "\n");
-      else for (const d of dirs) process.stdout.write(d + "\n");
+      else if (a.verbose === true || a.verbose === "true") {
+        for (const d of dirs) {
+          const s = summarize(d);
+          const r = s.run || {};
+          process.stdout.write(`${d}\t${r.status || "unknown"}\t${r.objective || ""}\t${s.nextStep ? `next: ${s.nextStep}` : ""}\n`);
+        }
+      } else for (const d of dirs) process.stdout.write(d + "\n");
       return 0;
     }
     if (sub === "abandon") {

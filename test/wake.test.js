@@ -21,7 +21,7 @@ function freshHome() {
 }
 
 // run wake in a clean-ish env (only WAKE_HOME passed through, no WAKE_RUN_ID)
-function wake(home, args, { extraEnv = {} } = {}) {
+function wake(home, args, { extraEnv = {}, cwd } = {}) {
   const env = {
     PATH: process.env.PATH,
     HOME: process.env.HOME, // harmless; we don't read ~/.wake when WAKE_HOME is set
@@ -30,6 +30,7 @@ function wake(home, args, { extraEnv = {} } = {}) {
   };
   const r = spawnSync(process.execPath, [BIN, ...args], {
     env,
+    cwd,
     encoding: "utf8",
   });
   return { code: r.status, stdout: r.stdout, stderr: r.stderr };
@@ -129,4 +130,84 @@ test("starting a second run while one is open errors out", () => {
   const b = wake(HOME, ["start", "--objective", "second"]);
   assert.notEqual(b.code, 0);
   assert.match(b.stderr, /still active/);
+});
+
+test("attempt without --ok renders unknown, not failure", () => {
+  const HOME = freshHome();
+  assert.equal(wake(HOME, ["start", "--objective", "attempt state"]).code, 0);
+  assert.equal(wake(HOME, ["note", "--kind", "attempt", "--text", "try neutral thing"]).code, 0);
+  const status = wake(HOME, ["status"]);
+  assert.equal(status.code, 0, status.stderr);
+  assert.match(status.stdout, /\[  \? \] try neutral thing/);
+  assert.doesNotMatch(status.stdout, /\[fail\] try neutral thing/);
+});
+
+test("stale active pointer is cleared and does not block start", () => {
+  const HOME = freshHome();
+  fs.mkdirSync(path.join(HOME, "runs"), { recursive: true });
+  fs.writeFileSync(path.join(HOME, "active"), "wake_missing\n");
+  const r = wake(HOME, ["start", "--objective", "after stale pointer"]);
+  assert.equal(r.code, 0, r.stderr);
+  assert.match(r.stdout.trim(), /^wake_/);
+  assert.equal(fs.readFileSync(path.join(HOME, "active"), "utf8").trim(), r.stdout.trim());
+});
+
+test("note does not mutate handed-off last run unless --id is explicit", () => {
+  const HOME = freshHome();
+  const start = wake(HOME, ["start", "--objective", "closed safety"]);
+  assert.equal(start.code, 0, start.stderr);
+  const id = start.stdout.trim();
+  assert.equal(wake(HOME, ["handoff", "--summary", "closed"]).code, 0);
+  const implicit = wake(HOME, ["note", "--kind", "decision", "--text", "should fail"]);
+  assert.notEqual(implicit.code, 0);
+  assert.match(implicit.stderr, /no active run/);
+  const explicit = wake(HOME, ["note", "--id", id, "--kind", "decision", "--text", "explicit late note"]);
+  assert.equal(explicit.code, 0, explicit.stderr);
+});
+
+test("files --from-git records changed files and has a friendly non-git error", () => {
+  const HOME = freshHome();
+  const repo = fs.mkdtempSync(path.join(os.tmpdir(), "wake-git-"));
+  spawnSync("git", ["init"], { cwd: repo, encoding: "utf8" });
+  spawnSync("git", ["config", "user.email", "wake@example.com"], { cwd: repo, encoding: "utf8" });
+  spawnSync("git", ["config", "user.name", "Wake Test"], { cwd: repo, encoding: "utf8" });
+  fs.writeFileSync(path.join(repo, "tracked.txt"), "one\n");
+  spawnSync("git", ["add", "tracked.txt"], { cwd: repo, encoding: "utf8" });
+  spawnSync("git", ["commit", "-m", "init"], { cwd: repo, encoding: "utf8" });
+  fs.writeFileSync(path.join(repo, "tracked.txt"), "two\n");
+  fs.writeFileSync(path.join(repo, "new.txt"), "new\n");
+
+  assert.equal(wake(HOME, ["start", "--objective", "git files"], { cwd: repo }).code, 0);
+  const files = wake(HOME, ["files", "--from-git"], { cwd: repo });
+  assert.equal(files.code, 0, files.stderr);
+  assert.match(files.stdout, /recorded 2 files/);
+  const status = wake(HOME, ["status"], { cwd: repo });
+  assert.match(status.stdout, /tracked\.txt/);
+  assert.match(status.stdout, /new\.txt/);
+
+  const nonGitHome = freshHome();
+  assert.equal(wake(nonGitHome, ["start", "--objective", "non git"]).code, 0);
+  const nonGit = wake(nonGitHome, ["files", "--from-git"], { cwd: fs.mkdtempSync(path.join(os.tmpdir(), "wake-nongit-")) });
+  assert.notEqual(nonGit.code, 0);
+  assert.match(nonGit.stderr, /not inside a git repository/);
+});
+
+test("instructions/list verbose/path commands work", () => {
+  const HOME = freshHome();
+  const start = wake(HOME, ["start", "--objective", "command polish"]);
+  assert.equal(start.code, 0, start.stderr);
+  const id = start.stdout.trim();
+  assert.equal(wake(HOME, ["note", "--kind", "next", "--text", "ship polish"]).code, 0);
+  const instructions = wake(HOME, ["instructions"]);
+  assert.equal(instructions.code, 0);
+  assert.match(instructions.stdout, /Wake agent ritual/);
+  const verbose = wake(HOME, ["list", "--verbose"]);
+  assert.equal(verbose.code, 0);
+  assert.match(verbose.stdout, new RegExp(id + ".*command polish.*next: ship polish"));
+  const p = wake(HOME, ["path"]);
+  assert.equal(p.code, 0);
+  assert.equal(p.stdout.trim(), path.join(HOME, "runs", id, "HANDOFF.md"));
+  const d = wake(HOME, ["path", "--dir"]);
+  assert.equal(d.code, 0);
+  assert.equal(d.stdout.trim(), path.join(HOME, "runs", id));
 });

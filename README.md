@@ -24,7 +24,7 @@ Wake gives the work one small durable handoff:
 ## Install
 
 ```sh
-npm install -g wake
+npm install -g github:acoyfellow/wake
 ```
 
 From source:
